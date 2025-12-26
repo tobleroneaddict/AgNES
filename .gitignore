@@ -1,0 +1,12 @@
+*.nes
+rom/
+main
+*.kra
+*.kra~
+Reference/
+*.pdf
+*.webp
+*.png
+.vscode/
+asm/
+include/

@@ -1,0 +1,424 @@
+#include "cpu_block.h"
+#include "stdio.h"
+#include "SYS_NES.h"
+#include "cpu_block.h"
+
+namespace NES {
+
+    //Render pixel to buffer
+    void PPU_BLOCK::RENDER_PIXEL() {
+        
+        //pixel |= parent->VRAM[PPU_cycles + PPU_scanline] % 256 << (8 * 3);
+        // if (PPU_cycles > 30 && PPU_cycles < 40) {
+        //     pixel |= 0x00FF00FF;
+        // }
+        // if (PPU_scanline > 50 && PPU_scanline < 100) {
+        //     pixel |= 0x0000F
+        //Objects
+        //.....
+        
+        //Send to framebuffer
+
+        //Ensure we draw only when the beam is visible
+        
+        uint16_t SCROLL_X = v & 0x1F;
+        uint16_t SCROLL_Y = (v >> 5) & 0x1F;
+        uint16_t meownametable = (v >> 10) & 0x03;
+        uint16_t FINE_Y = (v >> 12) & 0x07;
+        
+    
+        //Pixel data, placeholder number. set to zero. (RGBA)
+        uint32_t pixel = 0x000000FF;
+        //!!!!!!!!!!!!!!!!!Get tile
+        //Get Tile Pos, 31x29
+//            uint8_t tile_row    = (PPU_scanline + SCROLL_Y) / 8;
+//            uint8_t tile_col    = (PPU_cycles + SCROLL_X) / 8;
+
+        uint x2 = PPU_cycles + SCROLL_X;
+        uint y2 = PPU_scanline + SCROLL_Y;
+        
+        uint8_t tile_col = x2 / 8;
+        uint16_t nt_offset_c = (tile_col / 32) * 0x400;
+        tile_col = tile_col % 32;
+
+        uint8_t tile_row = y2 / 8;
+        uint16_t nt_offset_r = (tile_row / 30) * 0x800;
+        tile_row = tile_row % 32;
+        
+        
+        if (tile_row >= 30) { tile_row -= 30; nt_offset_r = 0x800; }
+        if (tile_col >= 32) { tile_col -= 32; nt_offset_c = 0x400; }
+        uint16_t nt_I = ntLUT[base_nametable_address] + nt_offset_c + nt_offset_r+ tile_row * 32 + tile_col;
+        
+        
+        //Now get tile pixel coordinate
+        uint8_t tpY    = (PPU_scanline + SCROLL_Y) % 8;
+        uint8_t tpX    = (PPU_cycles + SCROLL_X) % 8;
+        uint8_t tile_ID = PPU_FETCH(nt_I); //get tile index
+
+        //!!!!!!!!!!!!!!!!!Get pixel data from Pattern Table
+        uint16_t pt_offset;
+        if (bg_pattern_table_addr) { pt_offset = 0x1000; } else { pt_offset = 0x0000;} //Control which pattern table we look at (left or right) based on a PPUCTRL bit
+
+        uint16_t tile_addy = pt_offset + tile_ID * 16 + tpY; //16 bit wide tile
+        uint8_t loB = PPU_FETCH(tile_addy); 
+        uint8_t hiB = PPU_FETCH(tile_addy + 0x8);
+        
+        uint8_t bit = 7 - tpX;
+        uint8_t pixel_data = ((hiB >> bit) & 1) << 1 | ((loB >> bit) & 1);
+        //printf("pd%x\n",pixel_data);
+
+        uint16_t pallete_addy;
+
+        //Get attribute table tile byte
+        uint16_t at_offset = ntLUT[base_nametable_address] + 0x3C0;
+        uint8_t at_r = tile_row / 4; uint8_t at_c = tile_col / 4;
+        uint16_t at_addy = at_offset + at_r * 8 + at_c;
+        uint8_t tile_attributes = PPU_FETCH(at_addy);
+
+        //attrib byte stores 4 tile's palette index
+        uint8_t quad; //bit shift amt
+        if ((tile_row % 4) < 2) { //Top tile
+            if ((tile_col % 4) < 2) { // left
+                quad = 2;
+            }  else { // right
+                quad = 0;
+            }
+        } else { //Bott tile
+            if ((tile_col % 4) < 2) { 
+                quad = 6;
+            }  else {
+                quad = 4;
+            }
+
+        }
+
+        //Shift it by quad BR | BL | TR | TL
+        uint8_t palette_index = (tile_attributes >> quad) & 0x03; //grab LS two bits
+
+        //Get colour data
+        if (pixel_data == 0) {
+            pallete_addy = 0x3F00; //Special case, BG color
+        } else {
+            pallete_addy = 0x3F00 + palette_index * 4 + pixel_data;
+        }
+
+        //Set colour to pixel
+        //pixel = palette_LUT[PPU_FETCH(pallete_addy)];
+        pixel |= (pixel_data * 83) << 8;
+        pixel |= (pixel_data * 83) << 16;
+        pixel |= (pixel_data * 83) << 24;
+        
+        /*
+        //Now that the BG pixel has been drawn, time to draw sprites. (sometimes it might be behinddddd)
+        
+        for (uint8_t i = 0; i < 8; i++) { //Loop through visible sprites
+        uint8_t O_Y = lineOAM[(i * 4)];
+        uint8_t O_TileIndex = lineOAM[(i * 4) + 1]; //[7 Tile index, 0  bank]
+        uint8_t O_Attrib = lineOAM[(i * 4) + 2];
+        uint8_t O_X = lineOAM[(i * 4) + 3];
+        
+        //Get Sprite px coordinate
+        uint8_t tpY    = (PPU_scanline + O_Y) % (sprite_size ? 8 : 16);
+        uint8_t tpX    = (PPU_cycles + O_X) % 8;
+        uint8_t tile_ID = PPU_FETCH(O_TileIndex ); //get tile index
+        
+        //Getting the tile data
+        uint16_t pt_offset;
+        if (O_TileIndex & 0x1) { pt_offset = 0x0000; } else { pt_offset = 0x1000;} //Control which pattern table we look at (left or right) based on a PPUCTRL bit
+        
+        uint16_t tile_addy = pt_offset + tile_ID * 16 + tpY; //16 bit wide tile
+        uint8_t loB = PPU_FETCH(tile_addy);
+        uint8_t hiB = PPU_FETCH(tile_addy + 0x8);
+        
+        //Probably do flip here
+        uint8_t bit = 7 - tpX;
+        uint8_t pixel_data = ((hiB >> bit) & 1) << 1 | ((loB >> bit) & 1);
+        
+        //Draw sprite on top of bg
+        // if (pixel_data > 0) {
+            //     pixel = 0x000000FF;
+            //     pixel |= (pixel_data * 83) << 8;
+            //     pixel |= (pixel_data * 83) << 16;
+            //     pixel |= (pixel_data * 83) << 24;
+            // }
+            //TODO: add bit 6 object attrib, in front/below priority
+            //and FLIP
+            
+        }
+        */
+        
+        
+        //STO
+        parent->GUI.ppu_fb[PPU_scanline & 240][PPU_cycles & 256] = pixel;
+        //printf("meow%d\n",parent->GUI.ppu_fb[46][47]);
+        
+        
+    }
+
+    //modifies v!
+    void PPU_BLOCK::increment_v_H() {
+        if ((v & 0x001F) == 31) {
+            v &= ~0x001F;
+            v ^= 0x0400;
+        } else {
+            v += 1;
+        }
+    }
+
+    //Modifies v!
+    void PPU_BLOCK::increment_v_V() {
+        //And stolen by me, amhndu!
+                // Shamelessly copied from nesdev wiki
+        if ((v & 0x7000) != 0x7000) // if fine Y < 7
+            v += 0x1000;            // increment fine Y
+        else
+        {
+            v &= ~0x7000;                       // fine Y = 0
+            int y          = (v & 0x03E0) >> 5; // let y = coarse Y
+            if (y == 29)
+            {
+                y              = 0;      // coarse Y = 0
+                v ^= 0x0800; // switch vertical nametable
+            }
+            else if (y == 31)
+                y = 0; // coarse Y = 0, nametable not switched
+            else
+                y += 1; // increment coarse Y
+            v = (v & ~0x03E0) | (y << 5);
+            // put coarse Y back into m_dataAddress
+        }
+        //This shit is insane
+    }
+
+    void PPU_BLOCK::OAM_Judgement() {
+        for (int i = 0; i < 32; i++) {lineOAM[i] = 0;} //Clear
+        uint8_t used = 0; //how many sprites full is the lineOAM 
+        for (int i = 0; i < 64; i++) {
+            uint8_t O_Y = OAM[(i * 4)];
+            uint8_t O_TileIndex = OAM[(i * 4) + 1];
+            uint8_t O_Attrib = OAM[(i * 4) + 2];
+            uint8_t O_X = OAM[(i * 4) + 3];
+            //Check if fits
+            uint8_t sprite_height = sprite_size ? 8 : 16;
+            if (PPU_scanline >= O_Y && PPU_scanline <= (O_Y+sprite_height) && used < 8) {
+                lineOAM[(used*4)] = O_Y;
+                lineOAM[(used*4)+1] = O_TileIndex;
+                lineOAM[(used*4)+2] = O_Attrib;
+                lineOAM[(used*4)+3] = O_X;
+                used++;                
+            }
+            if (PPU_scanline >= O_Y && PPU_scanline <= (O_Y+sprite_height) && used >= 8) { PPUSTATUS |= 0x20; } //Overflow
+            
+        }
+    }
+
+    //Step the PPU
+    void PPU_BLOCK::PPU_STEP() {
+        //3 ppu cycles, call PPU_STEP once per CPU_CLOCK
+
+        
+        
+
+        //End of line logic, line 261
+        if (PPU_cycles >= 341) { //lines X
+            PPU_cycles = 0;
+            PPU_scanline++; //lines Y
+            
+            //VBlanking
+            if (PPU_scanline == 241)    {
+                PPUSTATUS |= 0x80;  //Set VB
+                if (PPUCTRL & 0x80) parent->CPU.NMI = true; //Disabled in the CPU for simplicity.
+                frame_done = true; 
+                
+                //printf("Vblank at CPU cycle: 0x%08X\n",parent->CPU.total_cycles);
+            } else 
+            if (PPU_scanline == 261) {
+                PPUSTATUS &= ~0x80; //clear the stae
+                PPU_scanline = 0;
+            }
+        } //end of EOL logic
+
+
+        //Visible screen
+        if (PPU_cycles == 0) { //modifies v!
+            v = v & 0x7FFF; 
+            v |= t & 0x41f; // Copy
+        }
+        if (PPU_cycles >= 0 && PPU_cycles < 256) {//Beam.
+            
+            //RENDER_PIXEL();
+            increment_v_H();
+        }
+        if (PPU_cycles == 256) 
+            increment_v_V();
+        
+        if (PPU_cycles >= 257 && PPU_cycles <= 320) //8 objects per line
+            OAM_Judgement();
+        
+
+        PPU_cycles += 1;
+    }
+
+    //Taken out of REG_READ, modifies vt!
+    void PPU_BLOCK::write_scroll(uint8_t data) {
+        if (!PPU_HSCROLL_WRITTEN) {
+
+            t &= ~0x1f;
+            t |= (data >> 3) & 0x1f;
+            x  = data & 0x7;
+            PPU_HSCROLL_WRITTEN = true;
+        } else {
+            t &= ~0x73e0;
+            t |= ((data & 0x7) << 12) | ((data & 0xf8) << 2);
+            PPU_HSCROLL_WRITTEN = false;
+        }
+    }
+    //Taken out of REG_WRITE, modifies vt!
+    void PPU_BLOCK::write_ppu_addr(uint8_t data) {
+         //printf wait for first (hi) byte
+         if (!PPU_HI_BYTE_WRITTEN) {
+            t &= ~0xff00;
+            t |= (data & 0x3f) << 8; 
+            PPU_HI_BYTE_WRITTEN = true;
+        } else {
+            t &= ~0xff; // Unset the lower byte;
+            t |= data;
+            v  = t;
+            PPU_HI_BYTE_WRITTEN = false;
+        }
+    }
+
+    //READ PPU REGISTER
+    uint8_t PPU_BLOCK::PPU_REG_READ(uint16_t address) { //Real address, no offset
+        uint8_t REGISTER;
+        //printf("PPU: Read from register! $%04X\n",address);
+        switch (address) {
+            case 0x2000: printf("PPU: WRITE ONLY\n"); break;
+            case 0x2001: printf("PPU: WRITE ONLY\n"); break;
+            case 0x2002:            
+            //PPUSTATUS &= ~0x80;
+            REGISTER = PPUSTATUS;         
+            PPUSTATUS &= ~0x20; //clear overflow flag
+            break;
+            case 0x2003: printf("PPU: WRITE ONLY\n"); break;
+            case 0x2004:            REGISTER = OAMDATA;           break;
+            case 0x2005: printf("PPU: WRITE ONLY\n"); break;
+            case 0x2006: printf("PPU: WRITE ONLY\n"); break; //PPU_ADDRShould never be read from
+            case 0x2007:            
+            {
+                v += PPUDATA_RW_addr_increment;
+                uint8_t val; //contains instant or delayed value depending if its a palette read or not
+                //if (!PPU_HI_BYTE_WRITTEN) { printf("why is PPU_HI_BYTE_WRITTEN low, and ur reading from $2007???\n");}
+                //PPU_HI_BYTE_WRITTEN = false;
+                if (v < 0x3F00) { //Normal value
+                    val = PPU_READ_DELAY; 
+                    PPU_READ_DELAY = PPU_FETCH(v); //New v for next read
+                } else {
+                    //Palette
+                    val = PPU_FETCH(v);
+                    PPU_READ_DELAY = PPU_FETCH(v & 0x2FFF);
+                }
+                
+                //printf("2007r\n");
+                REGISTER = val;
+                
+            }
+            break;
+            case 0x4014: printf("PPU: WRITE ONLY\n");  break;
+        }                    
+        return REGISTER;
+    }
+    //WRITE PPU REGISTER
+    void PPU_BLOCK::PPU_REG_WRITE(uint16_t address, uint8_t data) {
+        //printf("PPU: Wrote to register! $%04X\n",address);
+        switch (address) {
+            case 0x2000: //PPUCTRL
+                PPUCTRL    = data;
+                parent->CPU.NMI = data >> 7; //NMI to PPUCTRL write bit 7
+                base_nametable_address = data & 0x3; //xxxxxxOO
+//                PPUDATA_RW_addr_increment = data >> 2; //bit 2
+                {
+                    if (data & 0x4) {
+                        PPUDATA_RW_addr_increment = 0x20;
+                    } else {
+                        PPUDATA_RW_addr_increment = 1;
+                    }
+                }
+                sprite_pattern_table = data >> 3;
+                bg_pattern_table_addr = data >> 4; //$000 or $100
+                sprite_size = data >> 5; //8x8;8x16
+                ppu_master_slave = data >> 6; //backdrop/output color on EXT pins(?)
+                vb_NMI_enable = data >> 7;
+                break;
+            case 0x2001:            PPUMASK    = data;            break;
+            case 0x2002: printf("PPU: READ ONLY\n");              break;
+            case 0x2003:            OAMADDR    = data;            break;
+            case 0x2004:            OAMDATA    = data;            break;
+            case 0x2005:            //SCROLL
+            write_scroll(data);
+            break;
+            case 0x2006:  //PPUADDR
+                write_ppu_addr(data);
+            
+            //printf("2006w\n");
+            
+            break;
+            case 0x2007: //PPU_DATA
+
+                PPU_WRITE(v, data);
+                v += PPUDATA_RW_addr_increment;
+                //printf("2007w\n");
+
+               
+            break;
+            case 0x4014:            
+            OAM_DMA(data);
+            break;
+            //gets fed data alot
+        }
+    }
+
+    //Write OAM data from CPU Bus
+    void PPU_BLOCK::OAM_DMA(uint8_t data) {
+        uint16_t sA = data << 8; //start addy
+        for (int addy = 0; addy <256; addy++) {
+            OAM[addy] = parent->CPU.FETCH(sA + addy);
+        }
+        parent->CPU.cycles_taken += 513;
+    }
+
+    //Write to PPU address bus
+    void PPU_BLOCK::PPU_WRITE(uint16_t address, uint8_t data) {
+        if (address <= 0x1FFF) {
+            parent->cartridge.WRITE_CHR(address, data); return;
+        } else if (address >= 0x2000 && address <= 0x3EFF) {
+            uint16_t addr = 0x2000 + ((address - 0x2000) % 0x1000);
+            parent->VRAM[addr - 0x2000] = data; return;
+        } else if (address >= 0x3F00 && address <= 0x3FFF) {
+            uint16_t addy = (address - 0x3F00) & 0x1F;
+            if (addy == 0x10) addy = 0x00;
+            palette[addy] = data; return;
+        }
+        printf("unsupported PPU_WRITE addr%04X\n,",address);
+    }
+
+
+    //Read from PPU address bus
+    uint8_t PPU_BLOCK::PPU_FETCH(uint16_t address) {
+        if (address <= 0x1FFF) {
+            return parent->cartridge.READ_CHR(address);
+        } else if (address >= 0x2000 && address <= 0x3EFF) {
+            uint16_t addr = 0x2000 + ((address - 0x2000) % 0x1000);
+            return parent->VRAM[addr - 0x2000];
+        } else if (address >= 0x3F00 && address <= 0x3FFF) {
+            uint16_t addy = (address - 0x3F00) & 0x1F;
+            if (addy == 0x10) addy = 0x00;
+            return palette[addy];
+        }
+        printf("unsupported PPU_FETCH addr\n");
+        return 0;
+    }
+
+
+}
